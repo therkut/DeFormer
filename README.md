@@ -1,196 +1,175 @@
-# DeFormer
+# DeFormer — Unofficial Windows CUDA & FL Studio Adaptation
 
-This is the official release of **DeFormer: Latent-Based Music Source Separation Beyond Four Stems**: code and checkpoints for separating a stereo mixture into 12 instrument-family stems.\
-[Project-Page](https://facebookresearch.github.io/DeFormer/) :: [Paper](https://arxiv.org/pdf/2612.27220)
+> **Attribution / Kaynak Bildirimi**
+>
+> This repository is **NOT** the original DeFormer project and claims **no authorship** over the model, architecture, training code, benchmarks, or pretrained weights.
+>
+> All credit belongs to **Meta Platforms, Inc.** and the paper authors **Or Tal & Yossi Adi**:
+> - **Original Repository:** <https://github.com/facebookresearch/DeFormer>
+> - **Pretrained Checkpoints (Hugging Face):** <https://huggingface.co/facebook/DeFormer>
+> - **Project Page:** <https://facebookresearch.github.io/DeFormer/>
+> - **Paper:** <https://arxiv.org/pdf/2612.27220>
+> - **License:** CC-BY-NC 4.0 (preserved in [LICENSE](LICENSE))
+>
+> Bu depo, Meta AI tarafından geliştirilen orijinal **[facebookresearch/DeFormer](https://github.com/facebookresearch/DeFormer)** projesinin **resmi olmayan (unofficial)** bir Windows CUDA ve FL Studio iş akışı uyarlamasıdır. Model, mimari, eğitim kodu ve ağırlıklar tamamen orijinal projeye aittir; burada yalnızca Windows ortamında sorunsuz çalıştırma, 12 GB gibi tüketici sınıfı GPU'larda bellek/hız optimizasyonu ve FL Studio için kanal dışa aktarma arayüzü eklenmiştir.
 
-Stems, in output order: `drums, bass, vocals, piano, ac_guitar, e_guitar, wind, pitched_perc, keys,
-sitar, sfx, strings`.
+---
 
-## Model checkpoints
+## Bu Uyarlamada Neler Değişti?
 
-Download the checkpoints from Hugging Face: <https://huggingface.co/facebook/DeFormer>.
+Orijinal proje Linux / H100 / `pixi` ortamı için tasarlanmıştır. Bu uyarlama üzerine şunlar eklenmiştir:
 
-| Release | Model | Parameters | File |
-|---|---|---|---|
-| v1.0.0 | DeFormer (paper) | 155.8M | `deformer_paper.pt` |
-| v1.0.0 | DeFormer + adversarial fine-tuning (paper) | 155.8M | `deformer_paper_adv.pt` |
-| v1.0.0 | DeFormer-S | 46.0M | `deformer_s.pt` |
-| v1.0.0 | DeFormer-M | 152.5M | `deformer_m.pt` |
+1. **Windows 10/11 Uyumluluğu**
+   - `deformer/train/distributed.py`: Windows'ta `nccl` yerine `gloo` arka ucu ve CUDA yokken CPU geri dönüşü.
+   - `deformer/model/deformer.py`: Triton / MSVC `cl` derleyicisi bulunmadığında `torch.compile` için güvenli eager-mode geri dönüşü.
+   - `deformer/train/separation.py`, `deformer/evaluate.py`: `num_workers=0` / `workers<=1` için güvenli `DataLoader` ve tek süreçli skorlama desteği.
+   - `deformer/train/async_eval.py`, `tests/test_async_eval.py`: Ters eğik çizgi (`\`) içeren Windows yolları için güvenli komut ayrıştırma.
+   - Manifest/JSON/log okumalarında açık `encoding="utf-8"` ve POSIX yol normalizasyonu (Türkçe Windows `cp1254` locale hatalarını önler).
 
-The two paper checkpoints are the models of the paper. The DeFormer-S and DeFormer-M checkpoints use
-slightly modified configurations of the paper model (`configs/model/deformer_s.yaml`,
-`configs/model/deformer_m.yaml`) and were trained in two stages: supervised pretraining (at most 200k
-steps), then adversarial fine-tuning (at most 100k steps), each with early stopping after 20k update
-steps without validation SI-SDR improvement.
+2. **Düşük VRAM (< 24 GB GPU) ve Çıkarım Hızlandırmaları**
+   - `deformer/model/blocks.py`: `AxialJointBlock` ve `JointFusionLayer` için `torch.no_grad()` altında otomatik in-place parçalama (`chunk=32`). `DeFormer-M` modelinin 12 GB RTX 3060 üzerinde Windows WDDM paylaşımlı belleğine (RAM) taşmasını engeller (`7867 MB` -> `5113 MB` VRAM, `-%35`). Sayısal doğruluk korunur (`DEFORMER_INFER_CHUNK=0` ile kapatılabilir).
+   - `deformer/model/layers.py`: `RotaryEmbedding` için çıkarım sırasında `(cos, sin)` önbellekleme.
+   - `deformer/model/deformer.py`, `deformer/inference.py`: Seçili kanal çözme (`slot_indices`) ile kullanılmayan decoder kanallarını atlama ve CUDA için TF32 etkinleştirme.
+   - Saf `bf16` ağırlık dönüşümü ses kalitesini (SNR) düşürdüğü için bilinçli olarak uygulanmamıştır; referans hassasiyeti korunmuştur.
 
-Every checkpoint is a plain `torch.save` dictionary holding the weights and the model config:
-`{"format_version": 1, "config": {...}, "model": state_dict}`. The config holds architecture fields
-only. `deformer.load_model` rebuilds the model from it.
+3. **FL Studio Pro Masaüstü Arayüzü ve Dışa Aktarıcı**
+   - `FL_DeFormer_Baslat.bat`: Çift tıklayarak konsol penceresi olmadan masaüstü arayüzünü başlatır.
+   - `run_separate.py`: Türkçe `Tkinter` masaüstü arayüzü (dosya/model/mod/enstrüman seçimi, canlı ilerleme çubuğu, tahmini kalan süre, iptal, ayar kalıcılığı `configs/gui_settings.json`) ve komut satırı desteği. Sistem Python'u ile çalıştırıldığında otomatik olarak `.venv\Scripts\python.exe` ortamına geçer.
+   - `fl_export.py`:
+     - **4 çıktı modu:** `custom` (12 kanaldan özel seçim + isteğe bağlı `99_Residual_Other`), `fl4` (Vocals / Drums / Bass / Other), `fl5` (Vocals / Drums / Bass / Guitars+Strings / Other), `acapella` (Vocals / Instrumental).
+     - **Sessiz kanal eleme** (`-55 / -50 / -60 dBFS`): boş kanalları eler, Residual açıkken enerjilerini toplam korunumu için `99_Residual_Other` içine aktarır.
+     - **Eşit true-peak klip koruması:** `24-bit WAV` / `FLAC` çıktılarında `0.99` üstü pik olursa tüm kanallar aynı kazançla kısılır (miks dengesi bozulmaz).
+     - **Otomatik BPM tahmini:** tercihen `drums` kanalı üzerinden tempo tahmini (`FL_Studio_Kullanim.txt` içinde raporlanır).
+     - **Örnekleme hızı:** `Orijinal`, `44100 Hz` veya `48000 Hz`.
+     - **Çıktı paketi:** `separated/<parca>_FL/` klasörü + isteğe bağlı `separated/<parca>_FL.zip`.
 
-### Performance
+---
 
-cSDR in dB (museval, one-second chunks, median per stem). All is the mean over the stems a set can
-score; No-VDB leaves out vocals, drums and bass.
+## Orijinal 12 Kanal (Stem)
 
-**Internal held-out set** (artist-disjoint from training; not released)
+Çıktı kanalları orijinal [facebookresearch/DeFormer](https://github.com/facebookresearch/DeFormer) modelinin desteklediği 12 enstrüman ailesidir:
 
-| | DeFormer-paper | DeFormer+adv-paper | DeFormer-S | DeFormer-M |
-|---|---|---|---|---|
-| **All** | **6.56** | **6.96** | **7.36** | **7.88** |
-| **No-VDB** | **4.08** | **4.57** | **5.24** | **5.66** |
-| Drums | 15.47 | 15.51 | 15.01 | 15.72 |
-| Bass | 16.14 | 16.39 | 15.53 | 16.62 |
-| Vocals | 10.32 | 10.44 | 10.60 | 11.25 |
-| Piano | 5.55 | 6.01 | 6.15 | 6.40 |
-| Acoustic guitar | 7.36 | 7.58 | 8.16 | 8.83 |
-| Electric guitar | 6.02 | 7.96 | 7.98 | 8.25 |
-| Wind | 5.31 | 6.17 | 7.24 | 7.64 |
-| Pitched percussion | 0.09 | 0.25 | 2.54 | 2.55 |
-| Keys | 4.78 | 4.67 | 5.19 | 5.79 |
-| Sitar | 3.17 | 3.72 | 3.68 | 4.35 |
-| SFX | 0.45 | 0.44 | 0.94 | 1.23 |
-| Strings | 4.00 | 4.32 | 5.27 | 5.88 |
+`drums, bass, vocals, piano, ac_guitar, e_guitar, wind, pitched_perc, keys, sitar, sfx, strings`
 
-**MoisesDB** (public, test split: `moisesdb_test_windows`; MoisesDB has no sitar, so All is over 11 stems)
+Model ağırlıkları ve resmi değerlendirme skorları için doğrudan orijinal depoya ve Hugging Face sayfasına bakın: <https://huggingface.co/facebook/DeFormer>.
 
-| | DeFormer-paper | DeFormer+adv-paper | DeFormer-S | DeFormer-M |
-|---|---|---|---|---|
-| **All** | **4.40** | **4.62** | **4.93** | **5.29** |
-| **No-VDB** | **1.74** | **1.97** | **2.52** | **2.84** |
-| Drums | 11.93 | 12.13 | 11.87 | 12.26 |
-| Bass | 13.42 | 13.68 | 12.95 | 13.55 |
-| Vocals | 9.15 | 9.18 | 9.17 | 9.64 |
-| Piano | 2.43 | 2.38 | 2.90 | 3.11 |
-| Acoustic guitar | 3.39 | 3.90 | 4.10 | 4.45 |
-| Electric guitar | 2.90 | 3.53 | 4.07 | 4.94 |
-| Wind | 2.44 | 3.30 | 4.32 | 4.96 |
-| Pitched percussion | 0.08 | 0.13 | 0.52 | 0.33 |
-| Keys | 1.00 | 0.89 | 1.54 | 1.89 |
-| Sitar | – | – | – | – |
-| SFX | 0.34 | 0.20 | 0.72 | 0.66 |
-| Strings | 1.38 | 1.44 | 2.03 | 2.36 |
+---
 
-Every score was measured on the released checkpoint files with `pixi run evaluate`, in an environment
-created with `pixi install --frozen` from the committed `pixi.lock`, on the system listed under
-[Evaluation](#evaluation).
+## Windows + NVIDIA CUDA Kurulumu
 
-## Get started
+### Gereksinimler
+- Windows 10/11
+- NVIDIA GPU (RTX 3060 12 GB üzerinde test edildi)
+- Python 3.10+ (test edilen: Python 3.14.7)
+- Git
 
-Install [pixi](https://pixi.sh), then:
+### Adımlar (PowerShell)
 
-```bash
-git clone <this repo> && cd DeFormer
-pixi install
-pixi run setup
+```powershell
+git clone https://github.com/therkut/DeFormer.git
+cd DeFormer
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install torch==2.15.0+cu132 torchaudio==2.11.1+cu132 --index-url https://download.pytorch.org/whl/cu132
+.\.venv\Scripts\python.exe -m pip install -e ".[train,dev]"
 ```
 
-`pixi install` builds the environment pinned by `pixi.lock`, the one the released checkpoints were
-evaluated in: Python 3.12, PyTorch 2.15.0 with CUDA 13.2 and cuDNN 9.26.0, on NVIDIA H100 GPUs.
+> Farklı bir CUDA sürümü kullanıyorsanız `download.pytorch.org/whl/` altından sürücünüzle uyumlu `torch` ve `torchaudio` paketlerini kurun.
 
-`pixi run setup` creates `configs/env.yaml` (git-ignored) and lists the paths you still have to
-fill in. This file is the only place that holds paths outside the repository; set
-`DEFORMER_ENV=/path/to/env.yaml` to keep it elsewhere.
+### Model Ağırlıklarını İndirme
 
-## Data
+Model ağırlıkları bu depoda barındırılmaz ve doğrudan Meta AI'ın resmi Hugging Face deposundan indirilir:
 
-Training reads manifests (JSON lines, one record per song; see `deformer/data/manifest.py`),
-written to `manifest_dir`.
+<https://huggingface.co/facebook/DeFormer>
 
-**MoisesDB.** Download it from [music.ai](https://music.ai/research/), then:
+| Dosya | Parametre | Boyut | Açıklama |
+|---|---:|---:|---|
+| `deformer_m.pt` | 152.5M | 581.8 MB | Yüksek kalite (varsayılan) |
+| `deformer_s.pt` | 46.0M | 175.6 MB | Hızlı mod (~2.7×–3.4× daha hızlı) |
+| `deformer_paper.pt` | 155.8M | 594.4 MB | Makale modeli |
+| `deformer_paper_adv.pt` | 155.8M | 594.4 MB | Makale + adversarial ince ayar |
 
-```bash
-pixi run prepare-moisesdb /path/to/moisesdb.zip
+İndirdiğiniz `.pt` dosyalarını `checkpoints/` klasörüne yerleştirin:
+```text
+DeFormer/
+  checkpoints/
+    deformer_m.pt
+    deformer_s.pt
 ```
 
-This unpacks the archive, writes `moisesdb_{train,val,test}.jsonl` and sets `moisesdb_root` in
-`env.yaml`. Stems are mapped to the 12 slots by `assets/moisesdb/moisesdb_k12_map.csv`.
+---
 
-**Your own stems.** Set `data_root` to a directory with one folder per song and one audio file per
-stem, named after its slot (`song_001/vocals.wav`, `song_001/e_guitar_lead.flac`, ...), then:
+## Kullanım
 
-```bash
-pixi run prepare-stems            # --splits splits.csv to fix the train/val/test split
+### 1. Masaüstü Arayüzü (Önerilen)
+- `FL_DeFormer_Baslat.bat` dosyasına çift tıklayın **veya** PowerShell'den:
+  ```powershell
+  python .\run_separate.py
+  ```
+
+### 2. Komut Satırı (FL Studio Paketi)
+```powershell
+# Hızlı FL Studio 4-Stem + ZIP (Vokal / Davul / Bas / Diğer)
+python .\run_separate.py data\sarki.wav --model s --mode fl4 --fl-zip
+
+# 5-Stem (Gitarlar + Yaylılar ayrı)
+python .\run_separate.py data\sarki.wav --model m --mode fl5 --fl-zip
+
+# Özel 12 kanal: sessiz kanalları ele, %100 toplam korunumu (residual), 48 kHz
+python .\run_separate.py data\sarki.wav --model m --mode custom --prune-db -55 --residual --sample-rate 48000 --fl-zip
+
+# En hızlı Akapella + Enstrümantal
+python .\run_separate.py data\sarki.wav --model s --mode acapella --fl-zip
 ```
 
-## Inference
+### 3. FL Studio'ya Aktarma
+1. `Options -> Audio Settings -> Sample rate` ayarını çıktı ile eşleştirin (`44100 Hz` veya `48000 Hz`).
+2. `separated\<parca>_FL\` klasöründeki ses dosyalarını seçip Playlist'in solundaki boş Track başlıklarına sürükleyip bırakın; hepsi `0:00` noktasında örnek hizalı ayrı Audio Track olarak açılır.
+3. Gerekirse `FL_Studio_Kullanim.txt` dosyasındaki tahmini BPM değerini proje temposu olarak girin.
 
-```bash
-pixi run separate --ckpt deformer_m.pt song.wav -o separated/
-```
-
+### 4. Python API (Orijinal `deformer` Arayüzü)
 ```python
 from deformer import Separator, load_model, read_audio, write_audio
 
-separator = Separator(load_model("deformer_m.pt", device="cuda"))
+separator = Separator(load_model("checkpoints/deformer_m.pt", device="cuda"))
 wav, sr = read_audio("song.wav")
-for name, stem in separator.separate(wav, sr).items():
+for name, stem in separator.separate(wav, sr, stems=["vocals", "drums", "bass"]).items():
     write_audio(f"separated/{name}.wav", stem, sr)
 ```
 
-## Training
+---
 
-```bash
-pixi run train deformer_s_pretrain                          # stage 1: supervised pretraining
-pixi run train deformer_s_adv                               # stage 2: adversarial fine-tuning
-pixi run torchrun --nproc-per-node 8 scripts/train.py deformer_s_pretrain     # multi-GPU
+## RTX 3060 (12 GB) Çıkarım Ölçümleri
+
+Bu uyarlama ile tek bir 4 saniyelik pencere üzerinde ölçülen süre ve tepe VRAM değerleri:
+
+| Model / Mod | 4 sn Pencere | Gerçek Zaman | Tepe VRAM |
+|---|---:|---:|---:|
+| `DeFormer-M` (12 kanal — `custom`) | 19.99 sn | 0.20× | 5113 MB |
+| `DeFormer-M` (3 slot — `fl4`) | 16.76 sn | 0.24× | 5102 MB |
+| `DeFormer-M` (1 slot — `acapella`) | 15.64 sn | 0.26× | 5100 MB |
+| `DeFormer-S` (12 kanal — `custom`) | **7.50 sn** | **0.53×** | **3103 MB** |
+| `DeFormer-S` (3 slot — `fl4`) | **6.22 sn** | **0.64×** | **3091 MB** |
+| `DeFormer-S` (1 slot — `acapella`) | **5.83 sn** | **0.69×** | **3089 MB** |
+
+*(Optimizasyon öncesi `DeFormer-M` 7867 MB VRAM kullanıyordu; orijinal değerlendirme skorları ve H100 sonuçları için [facebookresearch/DeFormer](https://github.com/facebookresearch/DeFormer) deposuna bakın.)*
+
+---
+
+## Doğrulama ve Testler
+
+```powershell
+.\.venv\Scripts\python.exe tools\check_headers.py
+.\.venv\Scripts\python.exe -m pytest -v
 ```
 
-The experiments in `configs/experiment/` are examples (they train on MoisesDB); an experiment
-picks one config per group in `configs/{model,data,train,eval}/`, and any key can be overridden
-on the command line (`train.lr=1e-4`). Re-running an experiment resumes it.
-`scripts/slurm/train.sbatch` runs the same command on a Slurm cluster.
+Eğitim (`scripts/train.py`), veri hazırlama (`scripts/prepare_moisesdb.py`, `scripts/prepare_stems.py`) ve değerlendirme (`scripts/evaluate.py`) akışlarının tamamı için orijinal [facebookresearch/DeFormer](https://github.com/facebookresearch/DeFormer) belgelerine başvurun.
 
-Test-set evaluation during training is opt-in and tested on Slurm clusters only: with
-`slurm.partition`, `slurm.account` and `slurm.eval_qos` set in `env.yaml`, add `eval.async_eval=true`
-and every `eval.every` steps a snapshot is scored by its own Slurm job, without pausing training.
-Training refuses to start with it on if `sbatch` is missing or a Slurm value is unset.
+---
 
-## Evaluation
+## Atıf (Citation)
 
-```bash
-pixi run evaluate --checkpoint deformer_m.pt --set moisesdb_test_windows --output results.json
-```
-
-`moisesdb_test_windows` is the MoisesDB test set used for the table above (shipped in
-`assets/moisesdb/`; the audio comes from `moisesdb_root`). The scores above were measured in an
-environment created with `pixi install --frozen` from the committed `pixi.lock`, on:
-
-| | |
-|---|---|
-| GPU | 1x NVIDIA H100 80GB HBM3 (compute capability 9.0), driver 580.196.07 |
-| OS | Ubuntu 24.04.3 LTS |
-| Python | 3.12.16 |
-| PyTorch | 2.15.0+cu132 (CUDA 13.2, cuDNN 9.26.0) |
-| pixi | 0.85.0 |
-
-## FAQ
-
-<details>
-<summary><b>Training diverges after a few hundred steps (activations explode, then NaN)</b></summary>
-
-<br>
-
-If the loss decreases normally and then suddenly blows up, with activations in the decoder and fusion
-layers growing by several orders of magnitude while the weights barely change, check your cuDNN version
-before tuning the learning rate, optimizer or loss settings.
-
-We have seen this with a PyTorch build that pairs cuDNN 8.9.3 with CUDA 13.x on NVIDIA H100.
-
-**Workaround:** turn cuDNN off. `DEFORMER_DISABLE_CUDNN=1` does it when `deformer` is imported, so it
-covers `pixi run train`, `torchrun` and Slurm jobs:
-
-```bash
-DEFORMER_DISABLE_CUDNN=1 pixi run train deformer_s_pretrain
-```
-
-or set `torch.backends.cudnn.enabled = False` yourself before building the model.
-
-**Fix:** use a PyTorch build whose cuDNN matches its CUDA version (cuDNN 9.x for CUDA 12.x and 13.x).
-Check yours with `pixi run python -c "import torch; print(torch.version.cuda, torch.backends.cudnn.version())"`.
-
-</details>
-
-## Citation
+Bu projeyi veya DeFormer modelini kullanıyorsanız lütfen orijinal makaleye atıf yapın:
 
 ```bibtex
 @inproceedings{deformer2027,
@@ -202,10 +181,6 @@ Check yours with `pixi run python -c "import torch; print(torch.version.cuda, to
 }
 ```
 
-## Contributing
+## Lisans
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
-
-## License
-
-DeFormer is CC-BY-NC 4.0 licensed, as found in the [LICENSE](LICENSE) file.
+Orijinal [facebookresearch/DeFormer](https://github.com/facebookresearch/DeFormer) projesiyle aynı **CC-BY-NC 4.0** lisansı altındadır. Ayrıntılar için [LICENSE](LICENSE) dosyasına bakın.
