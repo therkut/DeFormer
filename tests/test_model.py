@@ -41,3 +41,28 @@ def test_released_sizes(name, expected):
     model = DeFormer(DeFormerConfig(**dict(load_group("model", name))))
     assert abs(count_parameters(model) - expected) < 0.05e6
 
+
+def test_chunked_inference_matches_unchunked(monkeypatch):
+    torch.manual_seed(0)
+    model = DeFormer(DeFormerConfig(**SMALL)).eval()
+    mix = torch.randn(2, 2, 44100) * 0.1
+    with torch.no_grad():
+        monkeypatch.setenv("DEFORMER_INFER_CHUNK", "0")
+        ref = model(mix)
+        monkeypatch.setenv("DEFORMER_INFER_CHUNK", "4")
+        got = model(mix)
+    assert torch.allclose(ref, got, atol=1e-5)
+
+
+def test_selective_slot_decoding_matches_full(monkeypatch):
+    torch.manual_seed(1)
+    model = DeFormer(DeFormerConfig(**SMALL)).eval()
+    mix = torch.randn(2, 2, 44100) * 0.1
+    idx = [2, 0, 1]
+    with torch.no_grad():
+        monkeypatch.setenv("DEFORMER_INFER_CHUNK", "0")
+        full = model(mix)
+        sub = model(mix, slot_indices=idx)
+    assert sub.shape == (2, len(idx), 2, 44100)
+    assert torch.allclose(sub, full[:, idx], atol=1e-5)
+

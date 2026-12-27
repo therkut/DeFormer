@@ -64,22 +64,35 @@ def evaluate(model: DeFormer, eval_set: str, root: str, workers: int = 16, max_t
     if limit:
         dataset.items = dataset.items[:limit]
     separator = Separator(model, overlap=0.5, batch_size=batch_size)
-    loader = DataLoader(dataset, batch_size=None, num_workers=min(8, workers), prefetch_factor=4,
-                        multiprocessing_context="spawn")
+    loader_workers = min(8, max(0, workers))
+    loader_kwargs: tp.Dict[str, tp.Any] = {"batch_size": None, "num_workers": loader_workers}
+    if loader_workers > 0:
+        loader_kwargs.update(prefetch_factor=4, multiprocessing_context="spawn")
+    loader = DataLoader(dataset, **loader_kwargs)
     pairs, futures = [], []
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ[var] = "1"            # inherited by the scoring workers: one BLAS thread each, no oversubscription
-    with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+    if workers <= 1:
         for item in loader:
             est = separator.separate_tensor(item["mix"])                         # [K, C, L]
             keys = [k for k, s in zip(cfg.sources, item["scored"]) if s]
             idx = [cfg.sources.index(k) for k in keys]
             refs = {k: item["targets"][i].T.numpy() for k, i in zip(keys, idx)}
             ests = {k: est[i].T.numpy() for k, i in zip(keys, idx)}
-            futures.append(pool.submit(_score, (item["name"], refs, ests, item["mix"].T.numpy(),
-                                                cfg.sample_rate, max_tir_db)))
-        for f in futures:
-            pairs.extend(f.result())
+            pairs.extend(_score((item["name"], refs, ests, item["mix"].T.numpy(),
+                                 cfg.sample_rate, max_tir_db)))
+    else:
+        with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+            for item in loader:
+                est = separator.separate_tensor(item["mix"])                     # [K, C, L]
+                keys = [k for k, s in zip(cfg.sources, item["scored"]) if s]
+                idx = [cfg.sources.index(k) for k in keys]
+                refs = {k: item["targets"][i].T.numpy() for k, i in zip(keys, idx)}
+                ests = {k: est[i].T.numpy() for k, i in zip(keys, idx)}
+                futures.append(pool.submit(_score, (item["name"], refs, ests, item["mix"].T.numpy(),
+                                                    cfg.sample_rate, max_tir_db)))
+            for f in futures:
+                pairs.extend(f.result())
     return {"summary": summarize(pairs, cfg.sources) | {"n_pairs": len(pairs)}, "pairs": pairs}
 
 
@@ -88,5 +101,5 @@ def write_results(results: dict, path: tp.Union[str, Path]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(results, indent=1))
+    tmp.write_text(json.dumps(results, indent=1), encoding="utf-8")
     os.replace(tmp, path)

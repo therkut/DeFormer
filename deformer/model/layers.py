@@ -67,6 +67,16 @@ class RotaryEmbedding(nn.Module):
 
     def forward(self, ids: torch.Tensor) -> tp.Tuple[torch.Tensor, torch.Tensor]:
         """ids [L, n_axes] -> (cos, sin), each [L, head_dim] in interleaved-pair layout."""
+        if not torch.is_grad_enabled():
+            key = (ids, ids._version, self.inv_freq.data_ptr(), self.inv_freq._version, self.inv_freq.dtype, ids.device)
+            cache = getattr(self, "_cs_cache", None)
+            if cache is not None and cache[0] == key:
+                return cache[1], cache[2]
+            angles = ids.float()[..., None] * self.inv_freq      # [L, n_axes, axis_dim / 2]
+            angles = angles.repeat_interleave(2, dim=-1).flatten(-2)  # [L, head_dim]
+            cos, sin = angles.cos(), angles.sin()
+            self._cs_cache = (key, cos, sin)
+            return cos, sin
         angles = ids.float()[..., None] * self.inv_freq          # [L, n_axes, axis_dim / 2]
         angles = angles.repeat_interleave(2, dim=-1).flatten(-2)  # [L, head_dim]
         return angles.cos(), angles.sin()

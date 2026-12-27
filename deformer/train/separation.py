@@ -66,9 +66,12 @@ class SeparationTrainer(Trainer):
         augment = AugmentConfig(**OmegaConf.to_container(self.cfg.data.augment))
         dataset = self._dataset("train", augment, 0, self.tcfg.seed)
         start = self.step * self.grad_accum * self.tcfg.batch_size
-        loader = DataLoader(dataset, self.tcfg.batch_size, sampler=StreamSampler(start),
-                            num_workers=self.cfg.data.num_workers, pin_memory=True, persistent_workers=True,
-                            prefetch_factor=4, multiprocessing_context="spawn")  # fork + OpenMP can deadlock
+        n_workers = self.cfg.data.num_workers
+        loader_kwargs: tp.Dict[str, tp.Any] = {"num_workers": n_workers, "pin_memory": True}
+        if n_workers > 0:
+            loader_kwargs.update(persistent_workers=True, prefetch_factor=4,
+                                 multiprocessing_context="spawn")  # fork + OpenMP can deadlock
+        loader = DataLoader(dataset, self.tcfg.batch_size, sampler=StreamSampler(start), **loader_kwargs)
         for batch in loader:
             yield {k: v.to(self.device, non_blocking=True) for k, v in batch.items()}
 

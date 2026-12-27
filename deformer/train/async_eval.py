@@ -12,6 +12,7 @@ It is opt-in (`eval.async_eval=true`) and tested on Slurm clusters only.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -20,6 +21,14 @@ from pathlib import Path
 
 from ..inference import export_checkpoint
 from ..model import DeFormer
+
+
+def _split_command(cmd: str) -> tp.List[str]:
+    """Split a command string into argv, preserving Windows backslash paths."""
+    if os.name != "nt":
+        return shlex.split(cmd)
+    tokens = shlex.split(cmd, posix=False)
+    return [t[1:-1] if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'") else t for t in tokens]
 
 
 class AsyncEvaluator:
@@ -43,7 +52,7 @@ class AsyncEvaluator:
         """Raise at start-up when the launch command cannot work, instead of at the first evaluation."""
         if not self.command:
             return
-        argv = shlex.split(self.command)
+        argv = _split_command(self.command)
         if shutil.which(argv[0]) is None:
             raise RuntimeError(
                 f"eval.async_eval=true launches `{argv[0]}`, which is not on PATH. Asynchronous evaluation "
@@ -65,8 +74,8 @@ class AsyncEvaluator:
         export_checkpoint(model, ckpt)
         cmd = self.command.format(checkpoint=ckpt, output=self.results / f"step_{step:07d}.json", step=step)
         log = self.results / f"step_{step:07d}.launch.log"      # the launcher's output, kept for failures
-        with open(log, "w") as f:
-            proc = subprocess.Popen(shlex.split(cmd), stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+        with open(log, "w", encoding="utf-8") as f:
+            proc = subprocess.Popen(_split_command(cmd), stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
         self.pending.append((step, proc, log))
 
     def launch_errors(self) -> tp.List[str]:
@@ -87,5 +96,5 @@ class AsyncEvaluator:
         for path in sorted(self.results.glob("step_*.json")) if self.results.exists() else []:
             if path.name not in self.seen:
                 self.seen.add(path.name)
-                new.append((int(path.stem.split("_")[1]), json.loads(path.read_text())["summary"]))
+                new.append((int(path.stem.split("_")[1]), json.loads(path.read_text(encoding="utf-8"))["summary"]))
         return new

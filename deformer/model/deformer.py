@@ -20,13 +20,17 @@ songs with overlap-add.
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
+import shutil
+import sys
 import typing as tp
+import warnings
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .blocks import DeMixBottleneck, JointFusionLayer, PerSlotReadout
+from .blocks import DeMixBottleneck, JointFusionLayer, PerSlotReadout, infer_chunk_size
 from .sparse import BandSpec, BandSplitDown, BandSplitUp, band_sizes, downsampled_size
 
 SLOT_NAMES = ("drums", "bass", "vocals", "piano", "ac_guitar", "e_guitar",
@@ -146,8 +150,34 @@ class DeFormer(nn.Module):
             levels.append((skip, sizes, sizes_in))
         return x, levels
 
-    def _decode(self, x: torch.Tensor, levels: list, rows_per_item: int, summed_readout: bool = False):
+    def _decode(
+        self,
+        x: torch.Tensor,
+        levels: list,
+        rows_per_item: int,
+        summed_readout: bool = False,
+        slot_indices: tp.Optional[tp.Sequence[int]] = None,
+    ):
         """Shared decoder. x [B*r, C, Fr, T]; each skip [B, ...] is repeated r times along the batch."""
+        use_per_slot = not summed_readout and (
+            slot_indices is not None
+            or (not self.training and rows_per_item == self.n_slots and infer_chunk_size(x, 32) > 0)
+        )
+        if use_per_slot:
+            indices = list(range(self.n_slots)) if slot_indices is None else list(slot_indices)
+            xs = x.view(-1, self.n_slots, *x.shape[1:])
+            per_slot = []
+            for k in indices:
+                xk = xs[:, k]
+                for fusion, upsample, (skip, sizes, sizes_in) in zip(
+                        self.fusions, self.upsamplers, reversed(levels)):
+                    xk = fusion(xk, skip)
+                    if isinstance(upsample, PerSlotReadout):
+                        xk = upsample.slots[k](xk, sizes, sizes_in)
+                    else:
+                        xk = upsample(xk, sizes, sizes_in)
+                per_slot.append(xk)
+            return torch.stack(per_slot, dim=1).flatten(0, 1)           # [B*len(indices), 2C, F, T]
         for fusion, upsample, (skip, sizes, sizes_in) in zip(
                 self.fusions, self.upsamplers, reversed(levels)):
             x = fusion(x, skip.repeat_interleave(rows_per_item, dim=0))
@@ -157,7 +187,12 @@ class DeFormer(nn.Module):
                 x = upsample(x, sizes, sizes_in)
         return x                                                        # [B*r, 2C, F, T]
 
-    def forward(self, mix: torch.Tensor, additivity_mask: tp.Optional[torch.Tensor] = None):
+    def forward(
+        self,
+        mix: torch.Tensor,
+        additivity_mask: tp.Optional[torch.Tensor] = None,
+        slot_indices: tp.Optional[tp.Sequence[int]] = None,
+    ):
         """Separate a batch of fixed-length mixtures.
 
         Args:
@@ -165,6 +200,8 @@ class DeFormer(nn.Module):
             additivity_mask: optional [B, K] {0,1}. If given, the masked slot
                 latents are also summed and decoded once (the latent-additivity
                 probe), and the call returns (stems, probe [B, C, L]).
+            slot_indices: optional subset of slot indices to decode (inference speed-up).
+                Returns stems [B, len(slot_indices), C, L] in the requested order.
         Returns:
             stems [B, K, C, L] (and the probe when requested).
         """
@@ -175,10 +212,16 @@ class DeFormer(nn.Module):
         spec = self._stft(F.pad(mix, (0, pad)))
         with self._body_autocast(spec):
             # Encode the mixture once, split the latent into K slot latents (De-Mix), then decode all
-            # slots with the one shared decoder: K is folded onto the batch axis.
+            # (or only requested) slots with the one shared decoder: K is folded onto the batch axis.
             latent, levels = self._encode(spec)
             slots = self.bottleneck(latent)                             # [B, K, Fr, T, C]
-            stems_spec = self._decode(slots.permute(0, 1, 4, 2, 3).flatten(0, 1), levels, self.n_slots)
+            decode_indices = None if additivity_mask is not None else slot_indices
+            stems_spec = self._decode(
+                slots.permute(0, 1, 4, 2, 3).flatten(0, 1),
+                levels,
+                self.n_slots,
+                slot_indices=decode_indices,
+            )
         stems = self._istft(stems_spec, B)[..., :L]
         if additivity_mask is None:
             return stems
@@ -197,6 +240,9 @@ def compile_attention_blocks(model: DeFormer) -> None:
     the additivity probe), so Dynamo's per-function recompile limit is raised to keep
     every variant compiled instead of silently falling back to eager.
     """
+    if sys.platform == "win32" and (importlib.util.find_spec("triton") is None or shutil.which("cl") is None):
+        warnings.warn("Skipping torch.compile on Windows (Triton/MSVC compiler unavailable); running in eager mode.")
+        return
     torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 64)
     if hasattr(torch._dynamo.config, "recompile_limit"):
         torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 64)

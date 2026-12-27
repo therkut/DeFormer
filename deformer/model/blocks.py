@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import math
+import os
 import typing as tp
 
 import torch
@@ -24,6 +25,24 @@ from torch.utils.checkpoint import checkpoint
 
 from .layers import ResidualAttention, ResidualMLP
 from .sparse import BandSpec, BandSplitUp
+
+_LOW_VRAM_BYTES = 24 * 1024 ** 3
+
+
+def infer_chunk_size(x: torch.Tensor, default_chunk: int) -> int:
+    """Row chunk size for low-VRAM eval inference (0 disables chunking).
+
+    Controlled by `DEFORMER_INFER_CHUNK` if set; otherwise enabled automatically during
+    `torch.no_grad()` on CUDA GPUs with < 24 GB VRAM (e.g. consumer 8-16 GB cards on Windows).
+    """
+    if torch.is_grad_enabled():
+        return 0
+    env = os.environ.get("DEFORMER_INFER_CHUNK")
+    if env is not None:
+        return max(0, int(env))
+    if x.is_cuda and torch.cuda.get_device_properties(x.device).total_memory < _LOW_VRAM_BYTES:
+        return default_chunk
+    return 0
 
 
 class JointFusionLayer(nn.Module):
@@ -54,7 +73,12 @@ class JointFusionLayer(nn.Module):
     def _fuse(self, x: torch.Tensor, skip: torch.Tensor) -> torch.Tensor:
         B, C, Fr, T = x.shape
         h = torch.stack([x, skip], dim=1).permute(0, 3, 1, 4, 2).reshape(B * Fr, 2 * T, C)
-        h = self.mlp(self.attn(h))                                       # [B*Fr, 2T, C]
+        chunk = 0 if self.training else infer_chunk_size(h, 128)
+        if chunk > 0 and h.shape[0] > chunk:
+            for i in range(0, h.shape[0], chunk):
+                h[i:i + chunk] = self.mlp(self.attn(h[i:i + chunk]))
+        else:
+            h = self.mlp(self.attn(h))                                   # [B*Fr, 2T, C]
         h = h.view(B * Fr, 2, T, C).permute(0, 2, 1, 3).reshape(B * Fr, T, 2 * C)
         return self.proj(h).view(B, Fr, T, C).permute(0, 3, 1, 2)
 
@@ -71,6 +95,23 @@ class AxialJointBlock(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x [B, K, Fr, T, C] -> same shape."""
         B, K, Fr, T, C = x.shape
+        chunk = 0 if self.training else infer_chunk_size(x, 32)
+        if chunk > 0:
+            ht = x.permute(0, 2, 1, 3, 4).reshape(B * Fr, K * T, C)
+            del x
+            for i in range(0, ht.shape[0], chunk):
+                ht[i:i + chunk] = self.time_attn(ht[i:i + chunk])
+            h = ht.view(B, Fr, K, T, C).permute(0, 2, 1, 3, 4)
+            del ht
+            hf = h.permute(0, 3, 1, 2, 4).reshape(B * T, K * Fr, C)
+            del h
+            for i in range(0, hf.shape[0], chunk):
+                hf[i:i + chunk] = self.freq_attn(hf[i:i + chunk])
+            h = hf.view(B, T, K, Fr, C).permute(0, 2, 3, 1, 4).contiguous()
+            del hf
+            for k in range(K):
+                h[:, k] = self.mlp(h[:, k])
+            return h
         h = self.time_attn(x.permute(0, 2, 1, 3, 4).reshape(B * Fr, K * T, C))
         x = h.view(B, Fr, K, T, C).permute(0, 2, 1, 3, 4)
         h = self.freq_attn(x.permute(0, 3, 1, 2, 4).reshape(B * T, K * Fr, C))

@@ -174,7 +174,7 @@ class EvalWindows(Dataset):
     """
 
     def __init__(self, path: str, root: str, slots: tp.Sequence[str], sample_rate: int):
-        blob = json.loads(Path(path).read_text())
+        blob = json.loads(Path(path).read_text(encoding="utf-8"))
         self.items, self.root = blob["items"], Path(root)
         self.slots, self.sample_rate = list(slots), sample_rate
 

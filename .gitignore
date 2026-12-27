@@ -31,3 +31,10 @@ venv/
 
 # pixi environments (pixi.lock is committed: it pins the environment the reported scores were measured in)
 .pixi/
+
+# Local checkpoints, manifests, separated outputs, and GUI preferences
+/checkpoints/
+/manifests/
+/separated/
+configs/gui_settings.json
+*.zip

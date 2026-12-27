@@ -63,7 +63,11 @@ def load_model(checkpoint: tp.Union[str, Path], device: tp.Union[str, torch.devi
         raise ValueError("checkpoint is newer than this package; upgrade `deformer`")
     model = DeFormer(DeFormerConfig(**state["config"]))
     model.load_state_dict({k: v.float() for k, v in state["model"].items()})
-    return model.eval().to(device)
+    target = torch.device(device)
+    if target.type == "cuda" and torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+    return model.eval().to(target)
 
 
 class Separator:
@@ -97,8 +101,14 @@ class Separator:
         return starts
 
     @torch.no_grad()
-    def separate_tensor(self, wav: torch.Tensor) -> torch.Tensor:
-        """[C, N] at the model rate -> [K, C, N] (on CPU)."""
+    def separate_tensor(
+        self,
+        wav: torch.Tensor,
+        progress_cb: tp.Optional[tp.Callable[[int, int], None]] = None,
+        cancel_check: tp.Optional[tp.Callable[[], bool]] = None,
+        slot_indices: tp.Optional[tp.Sequence[int]] = None,
+    ) -> torch.Tensor:
+        """[C, N] at the model rate -> [K, C, N] (or len(slot_indices)) (on CPU)."""
         seg = self.cfg.segment_samples
         n = wav.shape[-1]
         # Inputs shorter than one window are zero-padded to a full window.
@@ -107,21 +117,36 @@ class Separator:
         # Overlap-add weight: a Hann window floored at 1e-2, so the first and last samples of the
         # song (covered by a single window edge) still get a non-zero weight.
         weight = torch.hann_window(seg, periodic=True).clamp_min(1e-2)        # [seg]
-        acc = torch.zeros(len(self.cfg.sources), wav.shape[0], wav.shape[-1])  # weighted sum of stems
+        n_out = len(slot_indices) if slot_indices is not None else len(self.cfg.sources)
+        acc = torch.zeros(n_out, wav.shape[0], wav.shape[-1])                  # weighted sum of stems
         norm = torch.zeros(wav.shape[-1])                                      # sum of weights per sample
         # Separate the windows `batch_size` at a time and accumulate their weighted outputs.
-        for i in range(0, len(starts), self.batch_size):
+        total = len(starts)
+        for i in range(0, total, self.batch_size):
+            if cancel_check is not None and cancel_check():
+                raise InterruptedError("Separation cancelled")
             batch = starts[i:i + self.batch_size]
             chunks = torch.stack([wav[:, s:s + seg] for s in batch]).to(self.device)  # [b, C, seg]
-            out = self.model(chunks).float().cpu()                               # [b, K, C, seg]
+            if slot_indices is not None:
+                out = self.model(chunks, slot_indices=slot_indices).float().cpu()     # [b, n_out, C, seg]
+            else:
+                out = self.model(chunks).float().cpu()                                # [b, K, C, seg]
             for s, stems in zip(batch, out):
                 acc[..., s:s + seg] += stems * weight
                 norm[s:s + seg] += weight
+            if progress_cb is not None:
+                progress_cb(min(i + len(batch), total), total)
         # Dividing by the realised weight sum makes the result exact for any overlap; drop the padding.
         return (acc / norm.clamp_min(1e-8))[..., :n]
 
-    def separate(self, wav: torch.Tensor, sample_rate: tp.Optional[int] = None,
-                 stems: tp.Optional[tp.Sequence[str]] = None) -> tp.Dict[str, torch.Tensor]:
+    def separate(
+        self,
+        wav: torch.Tensor,
+        sample_rate: tp.Optional[int] = None,
+        stems: tp.Optional[tp.Sequence[str]] = None,
+        progress_cb: tp.Optional[tp.Callable[[int, int], None]] = None,
+        cancel_check: tp.Optional[tp.Callable[[], bool]] = None,
+    ) -> tp.Dict[str, torch.Tensor]:
         """[C, N] (or [N]) at `sample_rate` -> {slot name: [C, N]} at the same rate."""
         import torchaudio
         sample_rate = int(sample_rate or self.cfg.sample_rate)
@@ -133,14 +158,19 @@ class Separator:
         n_in = wav.shape[-1]
         if sample_rate != self.cfg.sample_rate:
             wav = torchaudio.functional.resample(wav, sample_rate, self.cfg.sample_rate)
-        # Separate the whole signal with overlap-add.
-        out = self.separate_tensor(wav)                                       # [K, C, N']
-        # Keep the requested stems, resampled back to the input rate and trimmed to its length,
-        # so they line up sample for sample with the input.
+        # Separate only the requested stems when the caller passes a subset (skips unused decoder slots).
         names = list(stems or self.cfg.sources)
+        slot_indices = [self.cfg.sources.index(name) for name in names] if stems is not None else None
+        out = self.separate_tensor(
+            wav,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+            slot_indices=slot_indices,
+        )                                                                     # [n_out, C, N']
+        # Resample back to the input rate and trim to its length so stems line up sample for sample.
         result = {}
-        for name in names:
-            sig = out[self.cfg.sources.index(name)]
+        for out_idx, name in enumerate(names):
+            sig = out[out_idx] if slot_indices is not None else out[self.cfg.sources.index(name)]
             if sample_rate != self.cfg.sample_rate:
                 sig = torchaudio.functional.resample(sig, self.cfg.sample_rate, sample_rate)
             result[name] = sig[..., :n_in].contiguous()

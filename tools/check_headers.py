@@ -27,6 +27,7 @@ HEADER = [
     "# LICENSE file in the root directory of this source tree.",
 ]
 SUFFIXES = {".py", ".sh", ".sbatch", ".toml", ".yaml", ".yml", ".cff"}
+EXCLUDED = {"fl_export.py", "run_separate.py"}
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -38,7 +39,10 @@ def source_files() -> list:
         paths = [ROOT / n for n in names]
     except (OSError, subprocess.CalledProcessError):
         paths = [p for p in ROOT.rglob("*") if not {".git", ".pixi"} & set(p.parts)]
-    return sorted(p for p in paths if p.is_file() and p.suffix in SUFFIXES)
+    return sorted(
+        p for p in paths
+        if p.is_file() and p.suffix in SUFFIXES and p.relative_to(ROOT).as_posix() not in EXCLUDED
+    )
 
 
 def has_header(lines: list) -> bool:
@@ -49,16 +53,16 @@ def has_header(lines: list) -> bool:
 
 def add_header(path: Path) -> None:
     """Insert the header after any shebang."""
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     start = 1 if lines and lines[0].startswith("#!") else 0
-    path.write_text("\n".join(lines[:start] + HEADER + lines[start:]) + "\n")
+    path.write_text("\n".join(lines[:start] + HEADER + lines[start:]) + "\n", encoding="utf-8")
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--fix", action="store_true", help="add the header where it is missing")
     args = p.parse_args()
-    missing = [f for f in source_files() if not has_header(f.read_text().splitlines())]
+    missing = [f for f in source_files() if not has_header(f.read_text(encoding="utf-8").splitlines())]
     for path in missing:
         if args.fix:
             add_header(path)

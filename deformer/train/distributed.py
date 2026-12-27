@@ -21,13 +21,16 @@ def _env_from_slurm() -> None:
 
 
 def setup() -> torch.device:
-    """Initialise NCCL (torchrun or srun launch) if distributed; return this process's device."""
+    """Initialise the distributed process group (torchrun or srun launch) if distributed; return this process's device."""
     _env_from_slurm()
     if "RANK" in os.environ and not dist.is_initialized():
-        dist.init_process_group("nccl")
-    local_rank = int(os.environ.get("LOCAL_RANK", 0))
-    torch.cuda.set_device(local_rank)
-    return torch.device("cuda", local_rank)
+        backend = "nccl" if (os.name != "nt" and torch.cuda.is_available() and dist.is_nccl_available()) else "gloo"
+        dist.init_process_group(backend)
+    if torch.cuda.is_available():
+        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+        torch.cuda.set_device(local_rank)
+        return torch.device("cuda", local_rank)
+    return torch.device("cpu")
 
 
 def rank() -> int:

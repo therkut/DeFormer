@@ -58,7 +58,7 @@ class Track:
 def write_manifest(tracks: tp.Iterable[Track], path: tp.Union[str, Path]) -> None:
     """Write tracks as JSON lines."""
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         for t in tracks:
             stems = [{k: v for k, v in dataclasses.asdict(s).items() if k != "track"} for s in t.stems]
             f.write(json.dumps({"track": t.name, "split": t.split, "aligned": t.aligned, "stems": stems}) + "\n")
@@ -68,7 +68,7 @@ def read_manifest(path: tp.Union[str, Path], slots: tp.Sequence[str]) -> tp.List
     """Read a manifest, keeping only stems whose slot is in `slots` and that have audible regions."""
     keep = set(slots)
     tracks = []
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             rec = json.loads(line)
             stems = [Stem(**s, track=rec["track"]) for s in rec["stems"]]

@@ -23,8 +23,8 @@ class Logger:
     """
 
     def __init__(self, cfg: DictConfig, run_dir: Path):
-        self.file = open(run_dir / "metrics.jsonl", "a")
-        self.text_file = open(run_dir / "train.log", "a")
+        self.file = open(run_dir / "metrics.jsonl", "a", encoding="utf-8")
+        self.text_file = open(run_dir / "train.log", "a", encoding="utf-8")
         self.wandb = None
         wcfg = cfg.env.get("wandb", {})
         if wcfg.get("mode", "disabled") != "disabled":

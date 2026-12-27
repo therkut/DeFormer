@@ -47,3 +47,36 @@ def test_export_round_trip(tmp_path):
     back = load_model(path)
     assert back.cfg.n_checkpointed == 0 and not back.cfg.checkpoint_fusion
     assert all(torch.equal(back.state_dict()[k], v) for k, v in model.state_dict().items())
+
+
+def test_progress_and_cancel():
+    wav = torch.randn(2, 4321)
+    events = []
+    sep = Separator(Copy(), overlap=0.5, batch_size=2)
+    out = sep.separate_tensor(wav, progress_cb=lambda done, total: events.append((done, total)))
+    assert out.shape == (12, 2, 4321)
+    assert events and events[-1][0] == events[-1][1]
+    assert all(d1 <= d2 for (d1, _), (d2, _) in zip(events, events[1:]))
+
+    calls = 0
+
+    def cancel_after_one():
+        nonlocal calls
+        calls += 1
+        return calls >= 2
+
+    with pytest.raises(InterruptedError):
+        sep.separate_tensor(wav, cancel_check=cancel_after_one)
+
+
+def test_separator_selective_stems_matches_full():
+    from deformer.model import DeFormer
+    torch.manual_seed(0)
+    cfg = DeFormerConfig(segment_samples=44100, dims=[4, 16, 32], slot_width=32, n_demix_layers=1)
+    sep = Separator(DeFormer(cfg).eval(), overlap=0.5, batch_size=2)
+    wav = torch.randn(2, 50000) * 0.1
+    full = sep.separate(wav, 44100)
+    sub = sep.separate(wav, 44100, stems=["vocals", "drums"])
+    assert list(sub.keys()) == ["vocals", "drums"]
+    for name in ("vocals", "drums"):
+        assert torch.allclose(sub[name], full[name], atol=1e-5)

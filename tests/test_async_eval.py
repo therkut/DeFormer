@@ -5,6 +5,7 @@
 # LICENSE file in the root directory of this source tree.
 """Asynchronous evaluation is opt-in, fails at start-up when it cannot launch, and reports failed launches."""
 import shutil
+import sys
 import time
 
 import pytest
@@ -30,12 +31,13 @@ def test_missing_launcher(tmp_path):
 
 def test_unset_slurm_values(tmp_path):
     with pytest.raises(RuntimeError, match="unset values"):
-        AsyncEvaluator(tmp_path, "true --partition=None --account=None {checkpoint} {output}").check()
+        AsyncEvaluator(tmp_path, f'"{sys.executable}" --partition=None --account=None {{checkpoint}} {{output}}').check()
 
 
-@pytest.mark.parametrize("launcher,failed", [("true", False), ("false", True)])
-def test_launch_errors(tmp_path, launcher, failed):
-    ev = AsyncEvaluator(tmp_path, f"{launcher} {{checkpoint}} {{output}}")
+@pytest.mark.parametrize("code,failed", [(0, False), (1, True)])
+def test_launch_errors(tmp_path, code, failed):
+    cmd = f'"{sys.executable}" -c "import sys; sys.exit({code})" {{checkpoint}} {{output}}'
+    ev = AsyncEvaluator(tmp_path, cmd)
     ev.check()
     ev.submit(DeFormer(DeFormerConfig(dims=[4, 16, 32], slot_width=32, n_demix_layers=1)), step=10)
     assert (tmp_path / "snapshots" / "step_0000010.pt").exists()

@@ -65,7 +65,7 @@ def find_root(path: Path) -> Path:
 def song_stems(root: Path) -> dict:
     """uuid -> [(slot, relative path)] for every mapped stem file present under root."""
     songs = defaultdict(list)
-    with open(MAP) as f:
+    with open(MAP, encoding="utf-8") as f:
         for row in csv.DictReader(f):
             rel = f"{row['uuid']}/{row['stem_dir']}/{row['track_id']}.wav"
             if (root / rel).exists():
@@ -90,11 +90,13 @@ def record_root(root: Path) -> None:
     path = env_path()
     if not path.exists():
         shutil.copy(CONFIG_DIR / "env.example.yaml", path)
-    text = path.read_text()
-    line = f"moisesdb_root: {root}"
-    text = re.sub(r"(?m)^moisesdb_root:[^\n#]*", line + "  ", text) if "moisesdb_root:" in text else text + line + "\n"
-    path.write_text(text)
-    print(f"{path}: moisesdb_root = {root}")
+    text = path.read_text(encoding="utf-8")
+    root_str = root.as_posix()
+    line = f"moisesdb_root: {root_str}"
+    text = (re.sub(r"(?m)^moisesdb_root:[^\n#]*", lambda _: line + "  ", text)
+            if "moisesdb_root:" in text else text + line + "\n")
+    path.write_text(text, encoding="utf-8")
+    print(f"{path}: moisesdb_root = {root_str}")
 
 
 def main() -> None:
@@ -111,7 +113,7 @@ def main() -> None:
     root = find_root(unpack(args.source) if args.source.is_file() else args.source).resolve()
     # Splits: the songs of the bundled test windows are the test split; a seeded random
     # `val_fraction` of the others is the validation split; the rest is train.
-    test = {item["track"] for item in json.loads(TEST_WINDOWS.read_text())["items"]}
+    test = {item["track"] for item in json.loads(TEST_WINDOWS.read_text(encoding="utf-8"))["items"]}
     songs = song_stems(root)                                       # uuid -> [(slot, path)] via the slot map
     rest = sorted(set(songs) - test)
     val = set(random.Random(0).sample(rest, int(len(rest) * args.val_fraction)))

@@ -49,12 +49,12 @@ def describe(job: tuple) -> tuple:
             continue
         slot = slot_of(path.stem)
         if not slot:
-            skipped.append(str(path.relative_to(root)))
+            skipped.append(path.relative_to(root).as_posix())
             continue
         info = sf.info(str(path))
         regions = audible_regions(str(path))
         if regions:
-            stems.append(Stem(slot, str(path.relative_to(root)), info.samplerate, info.channels,
+            stems.append(Stem(slot, path.relative_to(root).as_posix(), info.samplerate, info.channels,
                               info.duration, regions))
     return song, stems, skipped
 
@@ -62,7 +62,7 @@ def describe(job: tuple) -> tuple:
 def assign_splits(songs: list, splits_csv: Path, val_fraction: float, test_fraction: float) -> dict:
     """song -> split, from the CSV when given, else at random (seeded)."""
     if splits_csv:
-        with open(splits_csv) as f:
+        with open(splits_csv, encoding="utf-8") as f:
             return {row["song"]: row["split"] for row in csv.DictReader(f)}
     order = random.Random(0).sample(songs, len(songs))
     n_val, n_test = int(len(songs) * val_fraction), int(len(songs) * test_fraction)
